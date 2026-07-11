@@ -26,6 +26,11 @@ import { supabase } from './supabaseClient';
 // =====================================================================
 
 const PIN_HASH_CACHE_KEY = 'shop_credit_manager_pin_hash_cache_v1';
+// Persists the brute-force lockout state (consecutive failed attempts
+// + lock expiry) so it survives the PIN modal being closed/reopened
+// and page reloads — see getPinLockoutState() below for why this is
+// required for the lockout to actually be effective.
+const PIN_LOCKOUT_KEY = 'shop_credit_manager_pin_lockout_v1';
 const DEFAULT_PIN = '1234';
 // SHA-256 of '1234' — matches the default seeded in schema_update.sql,
 // used only as a last-resort fallback if Supabase has never been
@@ -85,6 +90,79 @@ function setCachedPinHash(hash) {
   } catch {
     // localStorage unavailable — offline PIN verification will fall
     // back to the bundled default hash instead.
+  }
+}
+
+// ---------------------------------------------------------------------
+// Brute-force lockout state (persisted).
+//
+// IMPORTANT: this is deliberately persisted in localStorage, unlike
+// the `isAuthorized` flag in App.jsx which is intentionally
+// in-memory-only. Those two pieces of state protect different things:
+// `isAuthorized` controls whether an action is CURRENTLY allowed to
+// run (and must always re-prompt, by design), while this lockout
+// state is what actually enforces "no more than 3 consecutive wrong
+// PINs". If the lockout only lived in the PIN modal's own component
+// state, closing the modal (e.g. tapping Cancel) or reloading the
+// page would silently reset the attempt counter, letting someone
+// guess 2 PINs at a time forever with the lock never triggering. This
+// module is the single source of truth for it instead.
+// ---------------------------------------------------------------------
+
+/**
+ * Returns the current lockout state: how many consecutive wrong PINs
+ * have been entered, and (once MAX_PIN_ATTEMPTS is reached) the
+ * timestamp until which entry is locked. Automatically clears an
+ * expired lockout so callers always see a fresh state once the
+ * lockout window has passed.
+ */
+export function getPinLockoutState() {
+  try {
+    const raw = localStorage.getItem(PIN_LOCKOUT_KEY);
+    if (!raw) return { failedAttempts: 0, lockedUntil: null };
+    const parsed = JSON.parse(raw);
+    const failedAttempts = Number.isInteger(parsed.failedAttempts) ? parsed.failedAttempts : 0;
+    const lockedUntil = Number.isInteger(parsed.lockedUntil) ? parsed.lockedUntil : null;
+
+    if (lockedUntil !== null && Date.now() >= lockedUntil) {
+      clearPinLockoutState();
+      return { failedAttempts: 0, lockedUntil: null };
+    }
+
+    return { failedAttempts, lockedUntil };
+  } catch {
+    return { failedAttempts: 0, lockedUntil: null };
+  }
+}
+
+/**
+ * Records one failed PIN attempt and returns the updated lockout
+ * state. Once MAX_PIN_ATTEMPTS consecutive failures are reached, sets
+ * a lockedUntil timestamp LOCKOUT_DURATION_MS in the future.
+ */
+export function recordFailedPinAttempt() {
+  const current = getPinLockoutState();
+  const failedAttempts = current.failedAttempts + 1;
+  const lockedUntil = failedAttempts >= MAX_PIN_ATTEMPTS ? Date.now() + LOCKOUT_DURATION_MS : null;
+  const next = { failedAttempts, lockedUntil };
+  try {
+    localStorage.setItem(PIN_LOCKOUT_KEY, JSON.stringify(next));
+  } catch {
+    // localStorage unavailable — lockout can't be persisted this
+    // session; the caller's own state still blocks further attempts
+    // for as long as the modal instance stays mounted.
+  }
+  return next;
+}
+
+/**
+ * Clears the lockout state. Called after a correct PIN is entered.
+ */
+export function clearPinLockoutState() {
+  try {
+    localStorage.removeItem(PIN_LOCKOUT_KEY);
+  } catch {
+    // ignore
   }
 }
 

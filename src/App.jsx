@@ -42,7 +42,9 @@ import {
   ensureDefaultCacheSeeded,
   normalizePinInput,
   MAX_PIN_ATTEMPTS,
-  LOCKOUT_DURATION_MS,
+  getPinLockoutState,
+  recordFailedPinAttempt,
+  clearPinLockoutState,
 } from './pin';
 import {
   dateToJalali,
@@ -1185,22 +1187,29 @@ function Toast({ message, kind }) {
 // Security behavior:
 // - Every digit entered is checked once 4 digits are present.
 // - 3 consecutive WRONG attempts locks the keypad for 60 seconds.
-//   The countdown is shown to the user. The attempt counter and any
-//   lockout are local to this component instance (React state), so
-//   they naturally reset if the component unmounts (e.g. the user
-//   cancels and the modal closes) — there is no persistence here by
-//   design, matching the rest of this app's "nothing security-related
-//   survives a reload" model.
+//   The countdown is shown to the user.
+// - The failed-attempt count and lock expiry are PERSISTED (via
+//   pin.js, in localStorage) rather than kept only in this
+//   component's own state. This is intentionally different from the
+//   `isAuthorized` flag in the parent component, which always resets
+//   by design: that flag decides whether an action is currently
+//   allowed, while this lockout state is the actual brute-force
+//   guard, and must survive the modal being closed/reopened (e.g. via
+//   Cancel) or the page being reloaded — otherwise someone could
+//   reset their attempt count for free and guess indefinitely.
 // - A correct PIN at any point (when not locked) immediately succeeds
-//   and resets the attempt counter.
+//   and clears the persisted attempt counter.
 // =======================================================================
 function PinModal({ t, onSuccess, onCancel }) {
   const [digits, setDigits] = useState('');
   const [error, setError] = useState('');
   const [shake, setShake] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [failedAttempts, setFailedAttempts] = useState(0);
-  const [lockedUntil, setLockedUntil] = useState(null); // timestamp (ms) or null
+  // Seeded from persisted storage on mount, so a lockout already in
+  // progress (from a previous mount of this modal, or a previous page
+  // load) is respected immediately instead of starting back at zero.
+  const [failedAttempts, setFailedAttempts] = useState(() => getPinLockoutState().failedAttempts);
+  const [lockedUntil, setLockedUntil] = useState(() => getPinLockoutState().lockedUntil); // timestamp (ms) or null
   const [remainingSeconds, setRemainingSeconds] = useState(0);
 
   const isLocked = lockedUntil !== null && Date.now() < lockedUntil;
@@ -1214,6 +1223,7 @@ function PinModal({ t, onSuccess, onCancel }) {
         setLockedUntil(null);
         setFailedAttempts(0);
         setRemainingSeconds(0);
+        clearPinLockoutState();
       } else {
         setRemainingSeconds(Math.ceil(remainingMs / 1000));
       }
@@ -1237,29 +1247,33 @@ function PinModal({ t, onSuccess, onCancel }) {
           setChecking(false);
           if (isValid) {
             setFailedAttempts(0);
+            setLockedUntil(null);
+            clearPinLockoutState();
             onSuccess();
             return;
           }
 
-          const newFailedCount = failedAttempts + 1;
-          setFailedAttempts(newFailedCount);
+          // Persist the failed attempt so it can't be wiped away by
+          // closing/reopening this modal or reloading the page.
+          const updatedLockout = recordFailedPinAttempt();
+          setFailedAttempts(updatedLockout.failedAttempts);
           setShake(true);
           setTimeout(() => {
             setShake(false);
             setDigits('');
           }, 420);
 
-          if (newFailedCount >= MAX_PIN_ATTEMPTS) {
-            setLockedUntil(Date.now() + LOCKOUT_DURATION_MS);
+          if (updatedLockout.lockedUntil) {
+            setLockedUntil(updatedLockout.lockedUntil);
             setError(t('pinLockedMessage'));
           } else {
-            const remaining = MAX_PIN_ATTEMPTS - newFailedCount;
+            const remaining = MAX_PIN_ATTEMPTS - updatedLockout.failedAttempts;
             setError(`${t('wrongPin')} (${remaining} ${t('pinAttemptsRemaining')})`);
           }
         });
       }
     },
-    [digits, isLocked, checking, failedAttempts, onSuccess, t]
+    [digits, isLocked, checking, onSuccess, t]
   );
 
   const handleBackspace = useCallback(() => {
