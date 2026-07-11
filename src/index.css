@@ -1,0 +1,32 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Vazirmatn", "Tahoma", system-ui, sans-serif;
+}
+
+html,
+body {
+  font-family: "Vazirmatn", "Tahoma", system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+input,
+button,
+textarea,
+select {
+  font-family: inherit;
+}
+
+/* Keep phone numbers and currency figures visually left-to-right
+   even inside an RTL page, without affecting surrounding Persian text. */
+.ltr-nums {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* Prevent iOS Safari from zooming in on input focus, since all our
+   inputs already use a comfortable 16px+ base size. */
+input,
+textarea {
+  font-size: 16px;
+}
